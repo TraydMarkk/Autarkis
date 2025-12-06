@@ -1,0 +1,43 @@
+[build-system]
+requires = ["setuptools>=61.0", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "autarkis"
+version = "0.1.0"
+description = "Vampire: The Masquerade 20th Anniversary Edition Character Creator"
+readme = "README.md"
+requires-python = ">=3.10"
+license = {text = "MIT"}
+authors = [
+    {name = "Autarkis Team"}
+]
+keywords = ["vampire", "vtm", "v20", "character", "creator", "rpg", "world of darkness"]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Environment :: X11 Applications :: GTK",
+    "Intended Audience :: End Users/Desktop",
+    "License :: OSI Approved :: MIT License",
+    "Operating System :: POSIX :: Linux",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Topic :: Games/Entertainment :: Role-Playing",
+]
+
+dependencies = [
+    "PyGObject>=3.42.0",
+]
+
+[project.scripts]
+autarkis = "autarkis.gui:main"
+
+[project.urls]
+"Homepage" = "https://github.com/autarkis/autarkis"
+"Bug Tracker" = "https://github.com/autarkis/autarkis/issues"
+
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["autarkis*"]
+

@@ -1,0 +1,11 @@
+# Autarkis - V20 Character Creator
+# Requirements
+
+# GTK4/Adwaita Python bindings
+# Note: PyGObject requires system libraries (GTK4, libadwaita)
+# On Arch Linux: pacman -S gtk4 libadwaita python-gobject
+# On Debian/Ubuntu: apt install gir1.2-gtk-4.0 gir1.2-adw-1 python3-gi
+# On Fedora: dnf install gtk4 libadwaita python3-gobject
+
+PyGObject>=3.42.0
+
