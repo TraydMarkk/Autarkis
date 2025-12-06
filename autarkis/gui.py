@@ -13,10 +13,10 @@ import os
 from pathlib import Path
 from .character import Character
 from .data import (
-    ATTRIBUTES, ABILITIES, DISCIPLINES, CLANS, BACKGROUNDS,
+    ATTRIBUTES, ABILITIES, DISCIPLINES, CLANS, BLOODLINES, BACKGROUNDS,
     ARCHETYPES, MERITS, FLAWS, DERANGEMENTS, SECTS, CONCEPTS,
     CREATION_RULES, FREEBIE_COSTS, EXPERIENCE_COSTS, GENERATION_TRAITS,
-    PATHS
+    PATHS, BLOOD_MAGIC_PATHS
 )
 
 
@@ -200,6 +200,8 @@ class CharacterEditor(Gtk.Box):
         content.append(Gtk.Separator())
         content.append(self._create_disciplines_section())
         content.append(Gtk.Separator())
+        content.append(self._create_blood_magic_paths_section())
+        content.append(Gtk.Separator())
         content.append(self._create_backgrounds_section())
         content.append(Gtk.Separator())
         content.append(self._create_virtues_section())
@@ -291,8 +293,12 @@ class CharacterEditor(Gtk.Box):
         clan_label.set_xalign(0)
         self.clan_combo = Gtk.ComboBoxText()
         self.clan_combo.append_text("")
+        # Add clans
         for clan in sorted(CLANS.keys()):
             self.clan_combo.append_text(clan)
+        # Add bloodlines
+        for bloodline in sorted(BLOODLINES.keys()):
+            self.clan_combo.append_text(bloodline)
         self.clan_combo.set_hexpand(True)
         self.clan_combo.connect("changed", self._on_clan_changed)
         clan_box.append(clan_label)
@@ -524,7 +530,283 @@ class CharacterEditor(Gtk.Box):
             disc_flow.append(trait_row)
         
         section.append(disc_flow)
+        
+        # Write-in Disciplines section
+        section.append(Gtk.Separator())
+        write_in_header = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        write_in_label = Gtk.Label(label="Write-In Disciplines")
+        write_in_label.set_xalign(0)
+        write_in_label.add_css_class("heading")
+        write_in_header.append(write_in_label)
+        section.append(write_in_header)
+        
+        # Container for write-in discipline rows
+        self.write_in_discipline_container = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+        self.write_in_discipline_rows = []  # Store (entry, dots) tuples
+        self.write_in_discipline_names = {}  # Map entry to original name for tracking
+        
+        # Add button
+        add_write_in_btn = Gtk.Button(label="Add Write-In Discipline")
+        add_write_in_btn.connect("clicked", self._on_add_write_in_discipline)
+        section.append(add_write_in_btn)
+        
+        section.append(self.write_in_discipline_container)
+        
         return section
+    
+    def _update_discipline_availability(self):
+        """Update which disciplines are available based on clan and settings."""
+        if not self.character:
+            return
+        
+        clan_discs = self.character.get_clan_disciplines()
+        physical_discs = ["Celerity", "Fortitude", "Potence"]
+        
+        # Check if it's a bloodline (bloodlines can have unique disciplines not in main list)
+        is_bloodline = self.character.clan in BLOODLINES if self.character.clan else False
+        
+        for disc in DISCIPLINES:
+            widget = self.trait_widgets.get(f"disc_{disc}")
+            if not widget:
+                continue
+            
+            is_clan_disc = disc in clan_discs
+            is_physical = disc in physical_discs
+            is_caitiff = self.character.clan == "Caitiff"
+            
+            # Determine if discipline is allowed
+            allowed = False
+            if is_caitiff:
+                allowed = True  # Caitiff can take any
+            elif is_clan_disc:
+                allowed = True
+            elif self.character.allow_physical_disciplines_to_all and is_physical:
+                allowed = True
+            else:
+                allowed = False
+            
+            # In creation mode, grey out non-allowed disciplines
+            if self.character.creation_mode == "creation":
+                widget.dots.set_editable(allowed)
+                # Add visual indication for disabled disciplines
+                if not allowed:
+                    widget.add_css_class("disabled-trait")
+                else:
+                    widget.remove_css_class("disabled-trait")
+            else:
+                # In freebie/XP mode, all disciplines are available
+                widget.dots.set_editable(True)
+                widget.remove_css_class("disabled-trait")
+    
+    def _create_blood_magic_paths_section(self) -> Gtk.Box:
+        """Create the blood magic paths section with categories and paths, including rituals."""
+        section = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+        section.append(self._create_section_header("Blood Magic Paths"))
+        
+        # Container for path rows
+        self.paths_container = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+        self.path_rows = {}  # Store path row widgets by key
+        
+        # Add button
+        add_btn = Gtk.Button(label="Add Path")
+        add_btn.connect("clicked", self._on_add_path_clicked)
+        section.append(add_btn)
+        
+        section.append(self.paths_container)
+        
+        # Add rituals subsection
+        section.append(Gtk.Separator())
+        rituals_label = Gtk.Label(label="Rituals")
+        rituals_label.add_css_class("heading")
+        rituals_label.set_xalign(0)
+        section.append(rituals_label)
+        
+        # Container for ritual rows
+        self.ritual_container = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+        self.ritual_entries = []  # Store ritual entry widgets
+        self._add_ritual_row()
+        section.append(self.ritual_container)
+        
+        return section
+    
+    def _on_add_path_clicked(self, widget):
+        """Add a new blood magic path row."""
+        if not self.character:
+            return
+        
+        # Create a new path row
+        path_row = self._create_path_row()
+        self.paths_container.append(path_row)
+        
+        # Update character
+        self._update_paths_from_ui()
+    
+    def _create_path_row(self, category: str = "", path_name: str = "", rating: int = 0) -> Gtk.Box:
+        """Create a single path row with category dropdown, path dropdown, and rating."""
+        row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        row.set_margin_top(4)
+        row.set_margin_bottom(4)
+        
+        # Category dropdown
+        category_combo = Gtk.ComboBoxText()
+        for cat in BLOOD_MAGIC_PATHS.keys():
+            category_combo.append_text(cat)
+        if category and category in BLOOD_MAGIC_PATHS:
+            # Find the index of the category
+            cats = list(BLOOD_MAGIC_PATHS.keys())
+            if category in cats:
+                category_combo.set_active(cats.index(category))
+        category_combo.connect("changed", self._on_path_category_changed, row)
+        row.append(category_combo)
+        
+        # Path dropdown (populated based on category)
+        path_combo = Gtk.ComboBoxText()
+        path_combo.set_hexpand(True)
+        if category and category in BLOOD_MAGIC_PATHS:
+            for path in BLOOD_MAGIC_PATHS[category].keys():
+                path_combo.append_text(path)
+            if path_name and path_name in BLOOD_MAGIC_PATHS[category]:
+                # Find the index of the path
+                paths = list(BLOOD_MAGIC_PATHS[category].keys())
+                if path_name in paths:
+                    path_combo.set_active(paths.index(path_name))
+        path_combo.connect("changed", self._on_path_name_changed, row)
+        row.append(path_combo)
+        
+        # Rating dots
+        rating_row = TraitRow("", 5, 0, rating, self._on_path_rating_changed, display_max=5)
+        rating_row.dots.set_editable(True)
+        row.append(rating_row)
+        
+        # Remove button
+        remove_btn = Gtk.Button(label="Remove")
+        remove_btn.connect("clicked", self._on_remove_path_clicked, row)
+        row.append(remove_btn)
+        
+        # Store references
+        row.category_combo = category_combo
+        row.path_combo = path_combo
+        row.rating_row = rating_row
+        
+        # Generate unique key for this row
+        import uuid
+        row.path_key = str(uuid.uuid4())
+        self.path_rows[row.path_key] = row
+        
+        return row
+    
+    def _on_path_category_changed(self, widget, row):
+        """Update path dropdown when category changes."""
+        category = widget.get_active_text()
+        if not category or category not in BLOOD_MAGIC_PATHS:
+            return
+        
+        # Clear and repopulate path dropdown
+        path_combo = row.path_combo
+        path_combo.remove_all()
+        for path in BLOOD_MAGIC_PATHS[category].keys():
+            path_combo.append_text(path)
+        
+        # Update character
+        self._update_paths_from_ui()
+    
+    def _on_path_name_changed(self, widget, row):
+        """Update character when path name changes."""
+        self._update_paths_from_ui()
+    
+    def _on_path_rating_changed(self, widget, rating):
+        """Update character when path rating changes."""
+        self._update_paths_from_ui()
+    
+    def _on_remove_path_clicked(self, widget, row):
+        """Remove a path row."""
+        if row.path_key in self.path_rows:
+            del self.path_rows[row.path_key]
+        self.paths_container.remove(row)
+        self._update_paths_from_ui()
+    
+    def _update_paths_from_ui(self):
+        """Update character's blood_magic_paths from UI."""
+        if not self.character:
+            return
+        
+        self.character.blood_magic_paths = {}
+        for key, row in self.path_rows.items():
+            category = row.category_combo.get_active_text()
+            path_name = row.path_combo.get_active_text()
+            rating = row.rating_row.dots.current
+            
+            if category and path_name and rating > 0:
+                path_key = f"{category}:{path_name}"
+                self.character.blood_magic_paths[path_key] = rating
+        
+        self.app.update_tracker()
+    
+    def _load_paths_to_ui(self):
+        """Load character's blood_magic_paths into UI."""
+        if not self.character:
+            return
+        
+        # Clear existing rows
+        for key in list(self.path_rows.keys()):
+            row = self.path_rows[key]
+            self.paths_container.remove(row)
+            del self.path_rows[key]
+        
+        # Add rows for each path
+        for path_key, rating in self.character.blood_magic_paths.items():
+            if ":" in path_key:
+                category, path_name = path_key.split(":", 1)
+                if category in BLOOD_MAGIC_PATHS and path_name in BLOOD_MAGIC_PATHS[category]:
+                    path_row = self._create_path_row(category, path_name, rating)
+                    self.paths_container.append(path_row)
+    
+    def _add_ritual_row(self, initial_value: str = ""):
+        """Add a new ritual text entry row."""
+        row_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        row_box.set_margin_top(4)
+        row_box.set_margin_bottom(4)
+        
+        entry = Gtk.Entry()
+        entry.set_hexpand(True)
+        entry.set_placeholder_text("Enter ritual name")
+        entry.connect("changed", self._on_ritual_entry_changed, len(self.ritual_entries))
+        
+        if initial_value:
+            entry.set_text(initial_value)
+        
+        row_box.append(entry)
+        self.ritual_entries.append(entry)
+        self.ritual_container.append(row_box)
+    
+    def _on_ritual_entry_changed(self, entry, row_index):
+        """Handle ritual text entry change."""
+        if self._updating or not self.character:
+            return
+        
+        text = entry.get_text().strip()
+        
+        # Update character's rituals list
+        self._update_character_rituals()
+        
+        # If this is the last entry and it has text, add a new row
+        if row_index == len(self.ritual_entries) - 1 and text:
+            self._add_ritual_row()
+        
+        self.app.update_tracker()
+    
+    def _update_character_rituals(self):
+        """Update the character's rituals list from text entries."""
+        if not self.character:
+            return
+        
+        rituals = []
+        for entry in self.ritual_entries:
+            text = entry.get_text().strip()
+            if text:
+                rituals.append(text)
+        
+        self.character.rituals = rituals
     
     def _create_backgrounds_section(self) -> Gtk.Box:
         section = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
@@ -537,8 +819,8 @@ class CharacterEditor(Gtk.Box):
         bg_flow.set_row_spacing(4)
         
         for bg_name, bg_desc in BACKGROUNDS:
-            # display_max=9 to accommodate up to 4th gen vampires
-            trait_row = TraitRow(bg_name, 5, 0, 0, self._on_background_changed, display_max=9)
+            # Backgrounds can go up to 10 dots
+            trait_row = TraitRow(bg_name, 10, 0, 0, self._on_background_changed, display_max=10)
             trait_row.set_tooltip_text(bg_desc)
             self.trait_widgets[f"bg_{bg_name}"] = trait_row
             bg_flow.append(trait_row)
@@ -880,7 +1162,7 @@ class CharacterEditor(Gtk.Box):
         clan = widget.get_active_text() or ""
         self.character.set_clan(clan)
         
-        # Update clan disciplines display
+        # Update clan/bloodline disciplines display
         if clan and clan in CLANS:
             clan_data = CLANS[clan]
             discs = clan_data.get("disciplines", [])
@@ -890,6 +1172,16 @@ class CharacterEditor(Gtk.Box):
             # Set default sect
             self._updating = True
             self._set_combo_text(self.sect_combo, clan_data.get("sect", ""))
+            self._updating = False
+        elif clan and clan in BLOODLINES:
+            bloodline_data = BLOODLINES[clan]
+            discs = bloodline_data.get("disciplines", [])
+            self.clan_disc_label.set_label(f"Bloodline Disciplines: {', '.join(discs) if discs else 'Any'}")
+            self.weakness_label.set_label(bloodline_data.get("weakness", ""))
+            
+            # Set default sect
+            self._updating = True
+            self._set_combo_text(self.sect_combo, bloodline_data.get("sect", ""))
             self._updating = False
         else:
             self.clan_disc_label.set_label("Clan Disciplines: None selected")
@@ -901,6 +1193,9 @@ class CharacterEditor(Gtk.Box):
             if attr_widget:
                 attr_widget.set_value(0)
         
+        # Update discipline availability
+        self._update_discipline_availability()
+        
         self.app.update_tracker()
     
     def _on_generation_changed(self, widget):
@@ -908,10 +1203,11 @@ class CharacterEditor(Gtk.Box):
             return
         
         # When user changes generation, we need to adjust base generation
-        # to account for Generation background
+        # to account for Generation background and Dark Ages mode
         new_effective = int(widget.get_value())
         gen_bg = self.character.backgrounds.get("Generation", 0)
-        new_base = new_effective + gen_bg
+        dark_ages_adjustment = 1 if self.character.dark_ages_mode else 0
+        new_base = new_effective + gen_bg + dark_ages_adjustment
         
         # Clamp base generation to valid range
         new_base = max(4, min(15, new_base))
@@ -949,16 +1245,60 @@ class CharacterEditor(Gtk.Box):
         
         trait_max = self.character.trait_max
         
-        # Update attribute maximums
+        # Determine if we should enforce creation minimums
+        enforce_creation_min = self.character.creation_mode != "creation"
+        
+        # Update attribute maximums and minimums
         for key, widget in self.trait_widgets.items():
             if key.startswith("attr_"):
+                attr_name = key[5:]
                 widget.set_max_dots(trait_max)
+                if enforce_creation_min:
+                    creation_value = self.character.get_creation_value("attribute", attr_name)
+                    # Nosferatu Appearance is special
+                    if attr_name == "Appearance" and self.character.clan == "Nosferatu":
+                        widget.dots.set_min_dots(0)
+                    else:
+                        widget.dots.set_min_dots(creation_value)
             elif key.startswith("ability_"):
+                ability_name = key[8:]
                 widget.set_max_dots(trait_max)
+                if enforce_creation_min:
+                    creation_value = self.character.get_creation_value("ability", ability_name)
+                    widget.dots.set_min_dots(creation_value)
             elif key.startswith("disc_"):
+                disc_name = key[5:]
                 widget.set_max_dots(trait_max)
+                if enforce_creation_min:
+                    creation_value = self.character.get_creation_value("discipline", disc_name)
+                    widget.dots.set_min_dots(creation_value)
             elif key.startswith("bg_"):
-                widget.set_max_dots(trait_max)
+                bg_name = key[3:]
+                if enforce_creation_min:
+                    creation_value = self.character.get_creation_value("background", bg_name)
+                    widget.dots.set_min_dots(creation_value)
+            # Backgrounds always have max 5, regardless of generation
+        
+        # Update virtue minimums
+        if enforce_creation_min:
+            creation_conscience = self.character.get_creation_value("virtue", "Conscience")
+            creation_self_control = self.character.get_creation_value("virtue", "Self-Control")
+            creation_courage = self.character.get_creation_value("virtue", "Courage")
+            
+            # Conscience/Conviction minimum
+            if self.character.uses_path_virtues:
+                self.conscience_dots.set_min_dots(0)  # Conviction can be 0
+            else:
+                self.conscience_dots.set_min_dots(max(1, creation_conscience))  # Conscience minimum is creation or 1
+            
+            # Self-Control/Instinct minimum
+            if self.character.uses_path_virtues:
+                self.selfcontrol_dots.set_min_dots(0)  # Instinct can be 0
+            else:
+                self.selfcontrol_dots.set_min_dots(max(1, creation_self_control))  # Self-Control minimum is creation or 1
+            
+            # Courage minimum (first dot is free, so minimum is 1)
+            self.courage_dots.set_min_dots(max(1, creation_courage))
     
     def _on_attr_priority_changed(self, widget, category):
         if self._updating or not self.character:
@@ -1051,12 +1391,108 @@ class CharacterEditor(Gtk.Box):
     def _on_attribute_changed(self, name, value):
         if self._updating or not self.character:
             return
+        
+        old_value = self.character.attributes.get(name, 1)
+        
+        # Check if we can decrease
+        if value < old_value:
+            if not self.character.can_decrease_trait("attribute", name, old_value):
+                # Revert the change
+                widget = self.trait_widgets.get(f"attr_{name}")
+                if widget:
+                    self._updating = True
+                    widget.dots.set_value(old_value)
+                    self._updating = False
+                return
+        
+        # Calculate costs
+        if self.character.creation_mode == "freebie":
+            cost = self.character.calculate_freebie_cost("attribute", name, old_value, value)
+            if cost > 0:
+                if self.character.freebie_points_available < cost:
+                    # Revert - not enough freebie points
+                    widget = self.trait_widgets.get(f"attr_{name}")
+                    if widget:
+                        self._updating = True
+                        widget.dots.set_value(old_value)
+                        self._updating = False
+                    return
+                self.character.freebie_points_spent += cost
+                dots_purchased = max(0, value - self.character.get_creation_value("attribute", name)) - max(0, old_value - self.character.get_creation_value("attribute", name))
+                if dots_purchased > 0:
+                    self.character.record_freebie_purchase("attribute", name, dots_purchased)
+            elif value < old_value:
+                # Removing freebie purchases
+                dots_removed = old_value - value
+                self.character.remove_freebie_purchase("attribute", name, dots_removed)
+                self.character.freebie_points_spent = max(0, self.character.freebie_points_spent - (dots_removed * FREEBIE_COSTS["attribute"]))
+        elif self.character.creation_mode == "xp":
+            cost = self.character.calculate_xp_cost_for_change("attribute", name, old_value, value)
+            if cost > 0:
+                if self.character.experience_available < cost:
+                    # Revert - not enough XP
+                    widget = self.trait_widgets.get(f"attr_{name}")
+                    if widget:
+                        self._updating = True
+                        widget.dots.set_value(old_value)
+                        self._updating = False
+                    return
+                self.character.experience_spent += cost
+        
         self.character.attributes[name] = value
         self.app.update_tracker()
     
     def _on_ability_changed(self, name, value):
         if self._updating or not self.character:
             return
+        
+        old_value = self.character.abilities.get(name, 0)
+        
+        # Check if we can decrease
+        if value < old_value:
+            if not self.character.can_decrease_trait("ability", name, old_value):
+                # Revert the change
+                widget = self.trait_widgets.get(f"ability_{name}")
+                if widget:
+                    self._updating = True
+                    widget.dots.set_value(old_value)
+                    self._updating = False
+                return
+        
+        # Calculate costs
+        if self.character.creation_mode == "freebie":
+            cost = self.character.calculate_freebie_cost("ability", name, old_value, value)
+            if cost > 0:
+                if self.character.freebie_points_available < cost:
+                    # Revert - not enough freebie points
+                    widget = self.trait_widgets.get(f"ability_{name}")
+                    if widget:
+                        self._updating = True
+                        widget.dots.set_value(old_value)
+                        self._updating = False
+                    return
+                self.character.freebie_points_spent += cost
+                dots_purchased = max(0, value - self.character.get_creation_value("ability", name)) - max(0, old_value - self.character.get_creation_value("ability", name))
+                if dots_purchased > 0:
+                    self.character.record_freebie_purchase("ability", name, dots_purchased)
+            elif value < old_value:
+                # Removing freebie purchases
+                dots_removed = old_value - value
+                self.character.remove_freebie_purchase("ability", name, dots_removed)
+                self.character.freebie_points_spent = max(0, self.character.freebie_points_spent - (dots_removed * FREEBIE_COSTS["ability"]))
+        elif self.character.creation_mode == "xp":
+            cost = self.character.calculate_xp_cost_for_change("ability", name, old_value, value)
+            if cost > 0:
+                if self.character.experience_available < cost:
+                    # Revert - not enough XP
+                    widget = self.trait_widgets.get(f"ability_{name}")
+                    if widget:
+                        self._updating = True
+                        widget.dots.set_value(old_value)
+                        self._updating = False
+                    return
+                self.character.experience_spent += cost
+        
         if value > 0:
             self.character.abilities[name] = value
         elif name in self.character.abilities:
@@ -1066,15 +1502,291 @@ class CharacterEditor(Gtk.Box):
     def _on_discipline_changed(self, name, value):
         if self._updating or not self.character:
             return
+        
+        old_value = self.character.disciplines.get(name, 0)
+        
+        # Check if we can decrease
+        if value < old_value:
+            if not self.character.can_decrease_trait("discipline", name, old_value):
+                # Revert the change
+                widget = self.trait_widgets.get(f"disc_{name}")
+                if widget:
+                    self._updating = True
+                    widget.dots.set_value(old_value)
+                    self._updating = False
+                return
+        
+        # Calculate costs
+        if self.character.creation_mode == "freebie":
+            cost = self.character.calculate_freebie_cost("discipline", name, old_value, value)
+            if cost > 0:
+                if self.character.freebie_points_available < cost:
+                    # Revert - not enough freebie points
+                    widget = self.trait_widgets.get(f"disc_{name}")
+                    if widget:
+                        self._updating = True
+                        widget.dots.set_value(old_value)
+                        self._updating = False
+                    return
+                self.character.freebie_points_spent += cost
+                dots_purchased = max(0, value - self.character.get_creation_value("discipline", name)) - max(0, old_value - self.character.get_creation_value("discipline", name))
+                if dots_purchased > 0:
+                    self.character.record_freebie_purchase("discipline", name, dots_purchased)
+            elif value < old_value:
+                # Removing freebie purchases
+                dots_removed = old_value - value
+                self.character.remove_freebie_purchase("discipline", name, dots_removed)
+                self.character.freebie_points_spent = max(0, self.character.freebie_points_spent - (dots_removed * FREEBIE_COSTS["discipline"]))
+        elif self.character.creation_mode == "xp":
+            cost = self.character.calculate_xp_cost_for_change("discipline", name, old_value, value)
+            if cost > 0:
+                if self.character.experience_available < cost:
+                    # Revert - not enough XP
+                    widget = self.trait_widgets.get(f"disc_{name}")
+                    if widget:
+                        self._updating = True
+                        widget.dots.set_value(old_value)
+                        self._updating = False
+                    return
+                self.character.experience_spent += cost
+        
         if value > 0:
             self.character.disciplines[name] = value
         elif name in self.character.disciplines:
             del self.character.disciplines[name]
         self.app.update_tracker()
     
+    def _on_add_write_in_discipline(self, widget):
+        """Add a new write-in discipline row."""
+        if not self.character:
+            return
+        
+        self._add_write_in_discipline_row()
+    
+    def _add_write_in_discipline_row(self, name: str = "", rating: int = 0):
+        """Add a write-in discipline row."""
+        row_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        
+        # Entry for discipline name
+        entry = Gtk.Entry()
+        entry.set_placeholder_text("Discipline name")
+        entry.set_hexpand(True)
+        if name:
+            entry.set_text(name)
+        
+        # Dot rating
+        dots = DotRating(max_dots=5, current=rating, min_dots=0, display_max=9)
+        
+        # Store original name for tracking
+        self.write_in_discipline_names[entry] = name
+        
+        def on_name_changed(entry):
+            if self._updating or not self.character:
+                return
+            old_name = self.write_in_discipline_names.get(entry, "")
+            new_name = entry.get_text().strip()
+            rating = dots.get_value()
+            
+            # If name changed, handle it as a discipline change
+            if old_name and old_name != new_name:
+                old_rating = self.character.disciplines.get(old_name, 0)
+                # Remove old entry - handle costs if needed
+                if old_name in self.character.disciplines:
+                    # Check if we can decrease/remove
+                    if old_rating > 0:
+                        if not self.character.can_decrease_trait("discipline", old_name, old_rating):
+                            # Revert name change
+                            self._updating = True
+                            entry.set_text(old_name)
+                            self._updating = False
+                            return
+                        # Handle costs for removal
+                        if self.character.creation_mode == "freebie":
+                            dots_removed = old_rating
+                            self.character.remove_freebie_purchase("discipline", old_name, dots_removed)
+                            self.character.freebie_points_spent = max(0, self.character.freebie_points_spent - (dots_removed * FREEBIE_COSTS["discipline"]))
+                    del self.character.disciplines[old_name]
+            
+            # Add new entry with cost calculation
+            if new_name and rating > 0:
+                old_rating = 0  # New discipline, starting from 0
+                # Calculate costs
+                if self.character.creation_mode == "freebie":
+                    cost = self.character.calculate_freebie_cost("discipline", new_name, old_rating, rating)
+                    if cost > 0:
+                        if self.character.freebie_points_available < cost:
+                            # Revert - not enough freebie points
+                            self._updating = True
+                            entry.set_text(old_name if old_name else "")
+                            dots.set_value(0)
+                            self._updating = False
+                            return
+                        self.character.freebie_points_spent += cost
+                        dots_purchased = rating - self.character.get_creation_value("discipline", new_name)
+                        if dots_purchased > 0:
+                            self.character.record_freebie_purchase("discipline", new_name, dots_purchased)
+                elif self.character.creation_mode == "xp":
+                    cost = self.character.calculate_xp_cost_for_change("discipline", new_name, old_rating, rating)
+                    if cost > 0:
+                        if self.character.experience_available < cost:
+                            # Revert - not enough XP
+                            self._updating = True
+                            entry.set_text(old_name if old_name else "")
+                            dots.set_value(0)
+                            self._updating = False
+                            return
+                        self.character.experience_spent += cost
+                
+                self.character.disciplines[new_name] = rating
+                self.write_in_discipline_names[entry] = new_name
+            elif new_name in self.character.disciplines:
+                del self.character.disciplines[new_name]
+            
+            self.app.update_tracker()
+        
+        def on_rating_changed(value):
+            if self._updating or not self.character:
+                return
+            name = entry.get_text().strip()
+            if not name:
+                return
+            
+            old_value = self.character.disciplines.get(name, 0)
+            
+            # Check if we can decrease
+            if value < old_value:
+                if not self.character.can_decrease_trait("discipline", name, old_value):
+                    # Revert the change
+                    self._updating = True
+                    dots.set_value(old_value)
+                    self._updating = False
+                    return
+            
+            # Calculate costs
+            if self.character.creation_mode == "freebie":
+                cost = self.character.calculate_freebie_cost("discipline", name, old_value, value)
+                if cost > 0:
+                    if self.character.freebie_points_available < cost:
+                        # Revert - not enough freebie points
+                        self._updating = True
+                        dots.set_value(old_value)
+                        self._updating = False
+                        return
+                    self.character.freebie_points_spent += cost
+                    dots_purchased = max(0, value - self.character.get_creation_value("discipline", name)) - max(0, old_value - self.character.get_creation_value("discipline", name))
+                    if dots_purchased > 0:
+                        self.character.record_freebie_purchase("discipline", name, dots_purchased)
+                elif value < old_value:
+                    # Removing freebie purchases
+                    dots_removed = old_value - value
+                    self.character.remove_freebie_purchase("discipline", name, dots_removed)
+                    self.character.freebie_points_spent = max(0, self.character.freebie_points_spent - (dots_removed * FREEBIE_COSTS["discipline"]))
+            elif self.character.creation_mode == "xp":
+                cost = self.character.calculate_xp_cost_for_change("discipline", name, old_value, value)
+                if cost > 0:
+                    if self.character.experience_available < cost:
+                        # Revert - not enough XP
+                        self._updating = True
+                        dots.set_value(old_value)
+                        self._updating = False
+                        return
+                    self.character.experience_spent += cost
+            
+            if value > 0:
+                self.character.disciplines[name] = value
+                self.write_in_discipline_names[entry] = name
+            elif name in self.character.disciplines:
+                del self.character.disciplines[name]
+            self.app.update_tracker()
+        
+        entry.connect("changed", lambda e: on_name_changed(e))
+        dots.on_change = on_rating_changed
+        
+        # Remove button
+        remove_btn = Gtk.Button(label="Remove")
+        
+        def on_remove(btn):
+            name = entry.get_text().strip()
+            if name and name in self.character.disciplines:
+                old_rating = self.character.disciplines[name]
+                # Check if we can remove
+                if self.character.creation_mode != "creation":
+                    if not self.character.can_decrease_trait("discipline", name, old_rating):
+                        # Can't remove - show message or just return
+                        return
+                    # Handle costs for removal
+                    if self.character.creation_mode == "freebie":
+                        dots_removed = old_rating
+                        self.character.remove_freebie_purchase("discipline", name, dots_removed)
+                        self.character.freebie_points_spent = max(0, self.character.freebie_points_spent - (dots_removed * FREEBIE_COSTS["discipline"]))
+                del self.character.disciplines[name]
+            if entry in self.write_in_discipline_names:
+                del self.write_in_discipline_names[entry]
+            row_box = entry.get_parent()
+            if row_box:
+                self.write_in_discipline_container.remove(row_box)
+            self.write_in_discipline_rows.remove((entry, dots))
+            self.app.update_tracker()
+        
+        remove_btn.connect("clicked", on_remove)
+        
+        row_box.append(entry)
+        row_box.append(dots)
+        row_box.append(remove_btn)
+        
+        self.write_in_discipline_rows.append((entry, dots))
+        self.write_in_discipline_container.append(row_box)
+    
     def _on_background_changed(self, name, value):
         if self._updating or not self.character:
             return
+        
+        old_value = self.character.backgrounds.get(name, 0)
+        
+        # Check if we can decrease
+        if value < old_value:
+            if not self.character.can_decrease_trait("background", name, old_value):
+                # Revert the change
+                widget = self.trait_widgets.get(f"bg_{name}")
+                if widget:
+                    self._updating = True
+                    widget.dots.set_value(old_value)
+                    self._updating = False
+                return
+        
+        # Calculate costs
+        if self.character.creation_mode == "freebie":
+            cost = self.character.calculate_freebie_cost("background", name, old_value, value)
+            if cost > 0:
+                if self.character.freebie_points_available < cost:
+                    # Revert - not enough freebie points
+                    widget = self.trait_widgets.get(f"bg_{name}")
+                    if widget:
+                        self._updating = True
+                        widget.dots.set_value(old_value)
+                        self._updating = False
+                    return
+                self.character.freebie_points_spent += cost
+                dots_purchased = max(0, value - self.character.get_creation_value("background", name)) - max(0, old_value - self.character.get_creation_value("background", name))
+                if dots_purchased > 0:
+                    self.character.record_freebie_purchase("background", name, dots_purchased)
+            elif value < old_value:
+                # Removing freebie purchases
+                dots_removed = old_value - value
+                self.character.remove_freebie_purchase("background", name, dots_removed)
+                self.character.freebie_points_spent = max(0, self.character.freebie_points_spent - (dots_removed * FREEBIE_COSTS["background"]))
+        elif self.character.creation_mode == "xp":
+            cost = self.character.calculate_xp_cost_for_change("background", name, old_value, value)
+            if cost > 0:
+                if self.character.experience_available < cost:
+                    # Revert - not enough XP
+                    widget = self.trait_widgets.get(f"bg_{name}")
+                    if widget:
+                        self._updating = True
+                        widget.dots.set_value(old_value)
+                        self._updating = False
+                    return
+                self.character.experience_spent += cost
         
         # If Generation background changed, maintain effective generation
         if name == "Generation":
@@ -1132,13 +1844,14 @@ class CharacterEditor(Gtk.Box):
             self.humanity_label.set_label(f"{path_name}:")
         
         # Update virtue labels and minimums based on path virtues
+        # All virtues (including Conviction and Instinct) start at 1
         if uses_conviction:
             self.conscience_label.set_label("Conviction:")
-            # Conviction starts at 0 (no base dot)
-            self.conscience_dots.set_min_dots(0)
-            if self.conscience_dots.get_value() == 1:
-                self.conscience_dots.set_value(0)
-                self.character.conscience = 0
+            # Conviction starts at 1 (base dot)
+            self.conscience_dots.set_min_dots(1)
+            if self.conscience_dots.get_value() == 0:
+                self.conscience_dots.set_value(1)
+                self.character.conscience = 1
         else:
             self.conscience_label.set_label("Conscience:")
             # Conscience starts at 1 (base dot)
@@ -1149,11 +1862,11 @@ class CharacterEditor(Gtk.Box):
         
         if uses_instinct:
             self.selfcontrol_label.set_label("Instinct:")
-            # Instinct starts at 0 (no base dot)
-            self.selfcontrol_dots.set_min_dots(0)
-            if self.selfcontrol_dots.get_value() == 1:
-                self.selfcontrol_dots.set_value(0)
-                self.character.self_control = 0
+            # Instinct starts at 1 (base dot)
+            self.selfcontrol_dots.set_min_dots(1)
+            if self.selfcontrol_dots.get_value() == 0:
+                self.selfcontrol_dots.set_value(1)
+                self.character.self_control = 1
         else:
             self.selfcontrol_label.set_label("Self-Control:")
             # Self-Control starts at 1 (base dot)
@@ -1173,30 +1886,154 @@ class CharacterEditor(Gtk.Box):
     def _on_conscience_changed(self, value):
         if self._updating or not self.character:
             return
+        
+        old_value = self.character.conscience
+        
+        # Check if we can decrease
+        if value < old_value:
+            if not self.character.can_decrease_trait("virtue", "Conscience", old_value):
+                # Revert the change
+                self._updating = True
+                self.conscience_dots.set_value(old_value)
+                self._updating = False
+                return
+        
+        # Calculate costs
+        if self.character.creation_mode == "freebie":
+            cost = self.character.calculate_freebie_cost("virtue", "Conscience", old_value, value)
+            if cost > 0:
+                if self.character.freebie_points_available < cost:
+                    # Revert - not enough freebie points
+                    self._updating = True
+                    self.conscience_dots.set_value(old_value)
+                    self._updating = False
+                    return
+                self.character.freebie_points_spent += cost
+                dots_purchased = max(0, value - self.character.get_creation_value("virtue", "Conscience")) - max(0, old_value - self.character.get_creation_value("virtue", "Conscience"))
+                if dots_purchased > 0:
+                    self.character.record_freebie_purchase("virtue", "Conscience", dots_purchased)
+            elif value < old_value:
+                # Removing freebie purchases
+                dots_removed = old_value - value
+                self.character.remove_freebie_purchase("virtue", "Conscience", dots_removed)
+                self.character.freebie_points_spent = max(0, self.character.freebie_points_spent - (dots_removed * FREEBIE_COSTS["virtue"]))
+        elif self.character.creation_mode == "xp":
+            cost = self.character.calculate_xp_cost_for_change("virtue", "Conscience", old_value, value)
+            if cost > 0:
+                if self.character.experience_available < cost:
+                    # Revert - not enough XP
+                    self._updating = True
+                    self.conscience_dots.set_value(old_value)
+                    self._updating = False
+                    return
+                self.character.experience_spent += cost
+        
         self.character.conscience = value
-        # Update humanity
-        if not self.character.uses_path_virtues:
-            self.character.humanity = self.character.calculate_humanity()
-            self._updating = True
-            self.humanity_dots.set_value(self.character.humanity)
-            self._updating = False
+        # Update humanity/path rating (always recalculate, as the path determines which virtues are used)
+        self.character.humanity = self.character.calculate_humanity()
+        self._updating = True
+        self.humanity_dots.set_value(self.character.humanity)
+        self._updating = False
         self.app.update_tracker()
     
     def _on_selfcontrol_changed(self, value):
         if self._updating or not self.character:
             return
+        
+        old_value = self.character.self_control
+        
+        # Check if we can decrease
+        if value < old_value:
+            if not self.character.can_decrease_trait("virtue", "Self-Control", old_value):
+                # Revert the change
+                self._updating = True
+                self.selfcontrol_dots.set_value(old_value)
+                self._updating = False
+                return
+        
+        # Calculate costs
+        if self.character.creation_mode == "freebie":
+            cost = self.character.calculate_freebie_cost("virtue", "Self-Control", old_value, value)
+            if cost > 0:
+                if self.character.freebie_points_available < cost:
+                    # Revert - not enough freebie points
+                    self._updating = True
+                    self.selfcontrol_dots.set_value(old_value)
+                    self._updating = False
+                    return
+                self.character.freebie_points_spent += cost
+                dots_purchased = max(0, value - self.character.get_creation_value("virtue", "Self-Control")) - max(0, old_value - self.character.get_creation_value("virtue", "Self-Control"))
+                if dots_purchased > 0:
+                    self.character.record_freebie_purchase("virtue", "Self-Control", dots_purchased)
+            elif value < old_value:
+                # Removing freebie purchases
+                dots_removed = old_value - value
+                self.character.remove_freebie_purchase("virtue", "Self-Control", dots_removed)
+                self.character.freebie_points_spent = max(0, self.character.freebie_points_spent - (dots_removed * FREEBIE_COSTS["virtue"]))
+        elif self.character.creation_mode == "xp":
+            cost = self.character.calculate_xp_cost_for_change("virtue", "Self-Control", old_value, value)
+            if cost > 0:
+                if self.character.experience_available < cost:
+                    # Revert - not enough XP
+                    self._updating = True
+                    self.selfcontrol_dots.set_value(old_value)
+                    self._updating = False
+                    return
+                self.character.experience_spent += cost
+        
         self.character.self_control = value
-        # Update humanity
-        if not self.character.uses_path_virtues:
-            self.character.humanity = self.character.calculate_humanity()
-            self._updating = True
-            self.humanity_dots.set_value(self.character.humanity)
-            self._updating = False
+        # Update humanity/path rating (always recalculate, as the path determines which virtues are used)
+        self.character.humanity = self.character.calculate_humanity()
+        self._updating = True
+        self.humanity_dots.set_value(self.character.humanity)
+        self._updating = False
         self.app.update_tracker()
     
     def _on_courage_changed(self, value):
         if self._updating or not self.character:
             return
+        
+        old_value = self.character.courage
+        
+        # Check if we can decrease
+        if value < old_value:
+            if not self.character.can_decrease_trait("virtue", "Courage", old_value):
+                # Revert the change
+                self._updating = True
+                self.courage_dots.set_value(old_value)
+                self._updating = False
+                return
+        
+        # Calculate costs
+        if self.character.creation_mode == "freebie":
+            cost = self.character.calculate_freebie_cost("virtue", "Courage", old_value, value)
+            if cost > 0:
+                if self.character.freebie_points_available < cost:
+                    # Revert - not enough freebie points
+                    self._updating = True
+                    self.courage_dots.set_value(old_value)
+                    self._updating = False
+                    return
+                self.character.freebie_points_spent += cost
+                dots_purchased = max(0, value - self.character.get_creation_value("virtue", "Courage")) - max(0, old_value - self.character.get_creation_value("virtue", "Courage"))
+                if dots_purchased > 0:
+                    self.character.record_freebie_purchase("virtue", "Courage", dots_purchased)
+            elif value < old_value:
+                # Removing freebie purchases
+                dots_removed = old_value - value
+                self.character.remove_freebie_purchase("virtue", "Courage", dots_removed)
+                self.character.freebie_points_spent = max(0, self.character.freebie_points_spent - (dots_removed * FREEBIE_COSTS["virtue"]))
+        elif self.character.creation_mode == "xp":
+            cost = self.character.calculate_xp_cost_for_change("virtue", "Courage", old_value, value)
+            if cost > 0:
+                if self.character.experience_available < cost:
+                    # Revert - not enough XP
+                    self._updating = True
+                    self.courage_dots.set_value(old_value)
+                    self._updating = False
+                    return
+                self.character.experience_spent += cost
+        
         self.character.courage = value
         # Update willpower
         self.character.willpower = self.character.calculate_willpower()
@@ -1273,6 +2110,10 @@ class CharacterEditor(Gtk.Box):
         self._updating = True
         self.character = character
         
+        # If character is in freebie/XP mode but doesn't have creation values, snapshot them
+        if character.creation_mode != "creation" and not character.creation_attributes:
+            character.snapshot_creation_values()
+        
         # Identity
         self.name_entry.set_text(character.name)
         self.player_entry.set_text(character.player)
@@ -1292,12 +2133,17 @@ class CharacterEditor(Gtk.Box):
         self._updating = False
         self._update_effective_generation()
         
-        # Update clan info
+        # Update clan/bloodline info
         if character.clan and character.clan in CLANS:
             clan_data = CLANS[character.clan]
             discs = clan_data.get("disciplines", [])
             self.clan_disc_label.set_label(f"Clan Disciplines: {', '.join(discs) if discs else 'Any'}")
             self.weakness_label.set_label(clan_data.get("weakness", ""))
+        elif character.clan and character.clan in BLOODLINES:
+            bloodline_data = BLOODLINES[character.clan]
+            discs = bloodline_data.get("disciplines", [])
+            self.clan_disc_label.set_label(f"Bloodline Disciplines: {', '.join(discs) if discs else 'Any'}")
+            self.weakness_label.set_label(bloodline_data.get("weakness", ""))
         
         # Priorities
         priority_map = {"primary": 1, "secondary": 2, "tertiary": 3}
@@ -1328,6 +2174,31 @@ class CharacterEditor(Gtk.Box):
             if key.startswith("disc_"):
                 disc = key[5:]
                 widget.set_value(character.disciplines.get(disc, 0))
+        
+        # Blood Magic Paths
+        self._load_paths_to_ui()
+        
+        # Disciplines
+        for key, widget in self.trait_widgets.items():
+            if key.startswith("disc_"):
+                disc = key[5:]
+                widget.set_value(character.disciplines.get(disc, 0))
+        
+        # Write-in Disciplines
+        # Clear existing write-in discipline rows
+        while len(self.write_in_discipline_rows) > 0:
+            entry, dots = self.write_in_discipline_rows[0]
+            row_box = entry.get_parent()
+            if row_box:
+                self.write_in_discipline_container.remove(row_box)
+            if entry in self.write_in_discipline_names:
+                del self.write_in_discipline_names[entry]
+            self.write_in_discipline_rows.pop(0)
+        
+        # Load write-in disciplines (disciplines not in DISCIPLINES list)
+        for disc_name, rating in character.disciplines.items():
+            if disc_name not in DISCIPLINES and rating > 0:
+                self._add_write_in_discipline_row(disc_name, rating)
         
         # Backgrounds
         for key, widget in self.trait_widgets.items():
@@ -1395,6 +2266,22 @@ class CharacterEditor(Gtk.Box):
         # Always add one empty row at the end
         self._add_derangement_row()
         
+        # Rituals
+        rituals = getattr(character, 'rituals', [])
+        if rituals:
+            # Clear existing rows
+            for entry in list(self.ritual_entries):
+                parent = entry.get_parent()
+                if parent:
+                    self.ritual_container.remove(parent)
+            self.ritual_entries.clear()
+            
+            # Load rituals
+            for r in rituals:
+                self._add_ritual_row(r)
+        # Always add one empty row at the end
+        self._add_ritual_row()
+        
         # Feeding restriction
         self.feeding_entry.set_text(character.feeding_restriction)
         
@@ -1412,6 +2299,9 @@ class CharacterEditor(Gtk.Box):
         self.haven_text.get_buffer().set_text(character.haven)
         self.description_text.get_buffer().set_text(character.description)
         self.notes_text.get_buffer().set_text(character.notes)
+        
+        # Settings (homebrew rules are loaded automatically via character attributes)
+        # No need to explicitly load them as they're part of the character model
         
         self._updating = False
     
@@ -1480,9 +2370,79 @@ class ProgressTracker(Gtk.Box):
         char = self.app.current_character
         
         if char.creation_mode == "creation":
+            # Validate: all pools must be zero and no warnings
+            remaining = char.get_creation_dots_remaining()
+            issues = []
+            
+            # Check all attribute pools (must be exactly 0)
+            for category in ["Physical", "Social", "Mental"]:
+                dots = remaining["attributes"][category]
+                if dots != 0:
+                    if dots > 0:
+                        issues.append(f"{category} attributes: {dots} remaining")
+                    else:
+                        issues.append(f"{category} attributes: {abs(dots)} over limit")
+            
+            # Check all ability pools (must be exactly 0)
+            for category in ["Talents", "Skills", "Knowledges"]:
+                dots = remaining["abilities"][category]
+                if dots != 0:
+                    if dots > 0:
+                        issues.append(f"{category}: {dots} remaining")
+                    else:
+                        issues.append(f"{category}: {abs(dots)} over limit")
+            
+            # Check disciplines (must be exactly 0)
+            if remaining["disciplines"] != 0:
+                if remaining["disciplines"] > 0:
+                    issues.append(f"Disciplines: {remaining['disciplines']} remaining")
+                else:
+                    issues.append(f"Disciplines: {abs(remaining['disciplines'])} over limit")
+            
+            # Check backgrounds (must be exactly 0)
+            if remaining["backgrounds"] != 0:
+                if remaining["backgrounds"] > 0:
+                    issues.append(f"Backgrounds: {remaining['backgrounds']} remaining")
+                else:
+                    issues.append(f"Backgrounds: {abs(remaining['backgrounds'])} over limit")
+            
+            # Check virtues (must be exactly 0)
+            if remaining["virtues"] != 0:
+                if remaining["virtues"] > 0:
+                    issues.append(f"Virtues: {remaining['virtues']} remaining")
+                else:
+                    issues.append(f"Virtues: {abs(remaining['virtues'])} over limit")
+            
+            # Check for warnings (no clan selected)
+            if not char.clan:
+                issues.append("No clan selected")
+            
+            if issues:
+                dialog = Adw.MessageDialog(
+                    transient_for=self.app.win,
+                    heading="Cannot Advance to Freebie Mode",
+                    body="Please resolve the following issues before advancing:\n\n" + "\n".join(f"• {issue}" for issue in issues)
+                )
+                dialog.add_response("ok", "OK")
+                dialog.present()
+                return
+            
+            # Snapshot creation values before leaving creation mode
+            char.snapshot_creation_values()
             char.creation_mode = "freebie"
             self.mode_button.set_label("Advance to XP Mode")
         elif char.creation_mode == "freebie":
+            # Validate: all freebie points must be spent
+            if char.freebie_points_available != 0:
+                dialog = Adw.MessageDialog(
+                    transient_for=self.app.win,
+                    heading="Cannot Advance to XP Mode",
+                    body=f"You have {char.freebie_points_available} freebie points remaining. Please spend all freebie points before advancing to XP mode."
+                )
+                dialog.add_response("ok", "OK")
+                dialog.present()
+                return
+            
             char.creation_mode = "xp"
             self.mode_button.set_label("(In XP Mode)")
             self.mode_button.set_sensitive(False)
@@ -1573,7 +2533,8 @@ class ProgressTracker(Gtk.Box):
         # Disciplines
         disc_dots = remaining["disciplines"]
         disc_color = "success" if disc_dots == 0 else ("warning" if disc_dots > 0 else "error")
-        disc_label = Gtk.Label(label=f"Disciplines (3): {disc_dots}")
+        disc_allowance = 4 if char.dark_ages_mode else 3
+        disc_label = Gtk.Label(label=f"Disciplines ({disc_allowance}): {disc_dots}")
         disc_label.set_xalign(0)
         disc_label.add_css_class(disc_color)
         self.progress_box.append(disc_label)
@@ -1589,7 +2550,15 @@ class ProgressTracker(Gtk.Box):
         # Virtues
         virtue_dots = remaining["virtues"]
         virtue_color = "success" if virtue_dots == 0 else ("warning" if virtue_dots > 0 else "error")
-        virtue_label = Gtk.Label(label=f"Virtues (7): {virtue_dots}")
+        # Calculate virtue pool: 7 base, minus 1 for each path virtue (Conviction or Instinct)
+        from .data import PATHS
+        path_data = PATHS.get(char.path_name, {})
+        virtues = path_data.get("virtues", ["Conscience", "Self-Control"])
+        uses_conviction = "Conviction" in virtues
+        uses_instinct = "Instinct" in virtues
+        path_virtue_count = (1 if uses_conviction else 0) + (1 if uses_instinct else 0)
+        virtue_pool = 7 - path_virtue_count
+        virtue_label = Gtk.Label(label=f"Virtues ({virtue_pool}): {virtue_dots}")
         virtue_label.set_xalign(0)
         virtue_label.add_css_class(virtue_color)
         self.progress_box.append(virtue_label)
@@ -1617,7 +2586,9 @@ class ProgressTracker(Gtk.Box):
         base_label.set_xalign(0)
         self.progress_box.append(base_label)
         
-        flaw_bonus = min(sum(char.flaws.values()), CREATION_RULES["max_flaw_points"])
+        flaw_bonus = sum(char.flaws.values())
+        if not char.uncapped_merits_flaws:
+            flaw_bonus = min(flaw_bonus, CREATION_RULES["max_flaw_points"])
         flaw_label = Gtk.Label(label=f"  Flaws (bonus): +{flaw_bonus}")
         flaw_label.set_xalign(0)
         flaw_label.add_css_class("success")
@@ -1782,7 +2753,14 @@ class AutarkisApp(Adw.Application):
         self.current_character = None
         self.current_filepath = None
         
-        self.save_directory = os.path.expanduser("~/.local/share/autarkis/characters")
+        # Save characters in a 'characters' folder in the directory Autarkis is running from
+        # Get the project root directory (parent of autarkis package)
+        project_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        self.save_directory = os.path.join(project_root, "characters")
+        
+        # Initialize settings switches (will be set up in on_activate)
+        self.dark_ages_switch = None
+        self.gm_forcing_switch = None
         os.makedirs(self.save_directory, exist_ok=True)
         
         self.connect("activate", self.on_activate)
@@ -1802,9 +2780,60 @@ class AutarkisApp(Adw.Application):
         save_btn.connect("clicked", self._on_save)
         header.pack_start(save_btn)
         
+        # Settings menu button with popover
+        settings_btn = Gtk.MenuButton()
+        settings_btn.set_icon_name("emblem-system-symbolic")
+        settings_btn.set_tooltip_text("Settings")
+        
+        # Create popover menu
+        settings_popover = Gtk.PopoverMenu()
+        settings_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+        settings_box.set_margin_start(12)
+        settings_box.set_margin_end(12)
+        settings_box.set_margin_top(12)
+        settings_box.set_margin_bottom(12)
+        
+        # Homebrew Rules button
+        homebrew_btn = Gtk.Button(label="Homebrew Rules")
+        homebrew_btn.connect("clicked", self._on_settings)
+        settings_box.append(homebrew_btn)
+        
+        settings_box.append(Gtk.Separator())
+        
+        # Dark Ages Mode
+        dark_ages_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=12)
+        dark_ages_label = Gtk.Label(label="Dark Ages Mode")
+        dark_ages_label.set_hexpand(True)
+        dark_ages_label.set_xalign(0)
+        self.dark_ages_switch = Gtk.Switch()
+        self.dark_ages_switch.connect("state-set", self._on_dark_ages_toggled)
+        dark_ages_row.append(dark_ages_label)
+        dark_ages_row.append(self.dark_ages_switch)
+        settings_box.append(dark_ages_row)
+        
+        # GM Dot Forcing Mode
+        gm_forcing_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=12)
+        gm_forcing_label = Gtk.Label(label="GM Dot Forcing Mode")
+        gm_forcing_label.set_hexpand(True)
+        gm_forcing_label.set_xalign(0)
+        self.gm_forcing_switch = Gtk.Switch()
+        self.gm_forcing_switch.connect("state-set", self._on_gm_forcing_toggled)
+        gm_forcing_row.append(gm_forcing_label)
+        gm_forcing_row.append(self.gm_forcing_switch)
+        settings_box.append(gm_forcing_row)
+        
+        settings_popover.set_child(settings_box)
+        settings_btn.set_popover(settings_popover)
+        header.pack_end(settings_btn)
+        
         export_btn = Gtk.Button(label="Export TXT")
         export_btn.connect("clicked", self._on_export)
         header.pack_end(export_btn)
+        
+        # Settings action (for Homebrew Rules)
+        settings_action = Gio.SimpleAction.new("settings", None)
+        settings_action.connect("activate", self._on_settings)
+        app.add_action(settings_action)
         
         main_box.append(header)
         
@@ -1847,6 +2876,9 @@ class AutarkisApp(Adw.Application):
         self.char_list.refresh_list()
         self.new_character()
         
+        # Update settings switches after character is created
+        self._update_settings_switches()
+        
         self.win.present()
     
     def _apply_css(self):
@@ -1878,6 +2910,9 @@ class AutarkisApp(Adw.Application):
         .dot-disabled {
             color: alpha(@window_fg_color, 0.1);
         }
+        .disabled-trait {
+            opacity: 0.4;
+        }
         .success {
             color: #2ec27e;
         }
@@ -1902,6 +2937,7 @@ class AutarkisApp(Adw.Application):
         self.current_character = Character()
         self.current_filepath = None
         self.editor.load_character(self.current_character)
+        self._update_settings_switches()
         self.update_tracker()
     
     def load_character(self, filepath: str):
@@ -1910,6 +2946,7 @@ class AutarkisApp(Adw.Application):
             self.current_character = Character.load_from_markdown(filepath)
             self.current_filepath = filepath
             self.editor.load_character(self.current_character)
+            self._update_settings_switches()
             self.update_tracker()
         except Exception as e:
             dialog = Adw.MessageDialog(
@@ -1965,6 +3002,99 @@ class AutarkisApp(Adw.Application):
     def update_tracker(self):
         """Update the progress tracker."""
         self.tracker.update()
+        # Update discipline availability when mode changes
+        if self.current_character and self.editor:
+            self.editor._update_discipline_availability()
+    
+    def _on_settings(self, action, parameter):
+        """Open settings dialog."""
+        if not self.current_character:
+            return
+        
+        dialog = Adw.PreferencesWindow(transient_for=self.win, title="Homebrew Rules")
+        
+        page = Adw.PreferencesPage(title="Homebrew Rules", icon_name="emblem-system-symbolic")
+        dialog.add(page)
+        
+        group = Adw.PreferencesGroup(title="Optional Rules", description="Enable homebrew rules for this character")
+        
+        # Physical Disciplines to All Clans
+        physical_row = Adw.ActionRow(title="Allow Physical Disciplines to All Clans")
+        physical_row.set_subtitle("Celerity, Fortitude, and Potence available to all clans during creation")
+        physical_switch = Gtk.Switch()
+        physical_switch.set_active(self.current_character.allow_physical_disciplines_to_all)
+        physical_switch.connect("state-set", self._on_physical_disciplines_toggled)
+        physical_row.add_suffix(physical_switch)
+        physical_row.set_activatable_widget(physical_switch)
+        group.add(physical_row)
+        
+        # Uncapped Merits and Flaws
+        uncapped_row = Adw.ActionRow(title="Uncapped Merits and Flaws")
+        uncapped_row.set_subtitle("Remove the 7-point limit on flaw bonuses")
+        uncapped_switch = Gtk.Switch()
+        uncapped_switch.set_active(self.current_character.uncapped_merits_flaws)
+        uncapped_switch.connect("state-set", self._on_uncapped_merits_toggled)
+        uncapped_row.add_suffix(uncapped_switch)
+        uncapped_row.set_activatable_widget(uncapped_switch)
+        group.add(uncapped_row)
+        
+        page.add(group)
+        dialog.present()
+    
+    def _on_physical_disciplines_toggled(self, switch, state):
+        """Handle physical disciplines toggle."""
+        if not self.current_character:
+            return False
+        
+        self.current_character.allow_physical_disciplines_to_all = state
+        self.editor._update_discipline_availability()
+        self.update_tracker()
+        return False
+    
+    def _on_uncapped_merits_toggled(self, switch, state):
+        """Handle uncapped merits/flaws toggle."""
+        if not self.current_character:
+            return False
+        
+        self.current_character.uncapped_merits_flaws = state
+        self.update_tracker()
+        return False
+    
+    def _on_dark_ages_toggled(self, switch, state):
+        """Handle Dark Ages mode toggle."""
+        if not self.current_character:
+            return False
+        
+        self.current_character.dark_ages_mode = state
+        
+        # Update generation traits when Dark Ages mode changes (works like Generation background)
+        self.current_character._update_generation_traits()
+        # Refresh effective generation display and trait maximums
+        self.editor._update_effective_generation()
+        self.editor._update_trait_maximums()
+        self.update_tracker()
+        return False
+    
+    def _on_gm_forcing_toggled(self, switch, state):
+        """Handle GM Dot Forcing Mode toggle."""
+        if not self.current_character:
+            return False
+        
+        self.current_character.gm_dot_forcing_mode = state
+        # GM Dot Forcing Mode functionality can be implemented here
+        # For now, just update the character
+        return False
+    
+    def _update_settings_switches(self):
+        """Update the settings switches to match the current character."""
+        if not self.dark_ages_switch or not self.gm_forcing_switch:
+            return  # Switches not initialized yet
+        if self.current_character:
+            self.dark_ages_switch.set_active(self.current_character.dark_ages_mode)
+            self.gm_forcing_switch.set_active(self.current_character.gm_dot_forcing_mode)
+        else:
+            self.dark_ages_switch.set_active(False)
+            self.gm_forcing_switch.set_active(False)
 
 
 def main():

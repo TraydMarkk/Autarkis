@@ -8,8 +8,8 @@ from datetime import datetime
 from typing import Optional
 from dataclasses import dataclass, field
 from .data import (
-    ATTRIBUTES, ABILITIES, DISCIPLINES, CLANS, BACKGROUNDS,
-    CREATION_RULES, FREEBIE_COSTS, EXPERIENCE_COSTS, GENERATION_TRAITS
+    ATTRIBUTES, ABILITIES, DISCIPLINES, CLANS, BLOODLINES, BACKGROUNDS,
+    CREATION_RULES, FREEBIE_COSTS, EXPERIENCE_COSTS, GENERATION_TRAITS, PATHS
 )
 
 
@@ -55,9 +55,10 @@ class Character:
     # Disciplines (dict of discipline name -> rating)
     disciplines: dict = field(default_factory=dict)
     
-    # Thaumaturgy/Necromancy paths (dict of path name -> rating)
-    thaumaturgy_paths: dict = field(default_factory=dict)
-    necromancy_paths: dict = field(default_factory=dict)
+    # Blood Magic paths (dict of path name -> rating)
+    # Format: {"category:path_name": rating}
+    # Example: {"Thaumaturgy:Path of Blood": 3, "Necromancy:Sepulchre Path": 2}
+    blood_magic_paths: dict = field(default_factory=dict)
     
     # Backgrounds (dict of background name -> rating)
     backgrounds: dict = field(default_factory=dict)
@@ -93,6 +94,9 @@ class Character:
     derangements: list = field(default_factory=list)
     derangement: str = ""  # Legacy single field for compatibility
     
+    # Rituals (list of ritual names)
+    rituals: list = field(default_factory=list)
+    
     # Merits and Flaws (dict of name -> cost/bonus)
     merits: dict = field(default_factory=dict)
     flaws: dict = field(default_factory=dict)
@@ -106,6 +110,18 @@ class Character:
     creation_mode: str = "creation"  # creation, freebie, xp
     freebie_points_spent: int = 0
     
+    # Track creation values (snapshot when leaving creation mode)
+    creation_attributes: dict = field(default_factory=dict)
+    creation_abilities: dict = field(default_factory=dict)
+    creation_disciplines: dict = field(default_factory=dict)
+    creation_backgrounds: dict = field(default_factory=dict)
+    creation_conscience: int = 1
+    creation_self_control: int = 1
+    creation_courage: int = 1
+    
+    # Track what was purchased with freebie points (trait_name -> dots_purchased)
+    freebie_purchases: dict = field(default_factory=dict)
+    
     # Metadata
     created_date: str = field(default_factory=lambda: datetime.now().isoformat())
     modified_date: str = field(default_factory=lambda: datetime.now().isoformat())
@@ -114,6 +130,12 @@ class Character:
     # Character description
     description: str = ""
     haven: str = ""
+    
+    # Homebrew settings
+    allow_physical_disciplines_to_all: bool = False
+    uncapped_merits_flaws: bool = False
+    dark_ages_mode: bool = False
+    gm_dot_forcing_mode: bool = False
     
     def __post_init__(self):
         """Initialize abilities to empty if not set."""
@@ -125,10 +147,11 @@ class Character:
     
     @property
     def effective_generation(self) -> int:
-        """Get effective generation (base generation minus Generation background dots)."""
+        """Get effective generation (base generation minus Generation background dots, minus 1 if Dark Ages mode)."""
         base_gen = self.generation
         gen_bg_dots = self.backgrounds.get("Generation", 0)
-        effective = base_gen - gen_bg_dots
+        dark_ages_adjustment = 1 if self.dark_ages_mode else 0
+        effective = base_gen - gen_bg_dots - dark_ages_adjustment
         # Clamp to valid range (4-15)
         return max(4, min(15, effective))
     
@@ -145,7 +168,7 @@ class Character:
     
     @property
     def trait_max(self) -> int:
-        """Get maximum trait rating based on effective generation (applies to attributes, abilities, disciplines, backgrounds)."""
+        """Get maximum trait rating based on effective generation (applies to attributes, abilities, and disciplines only; backgrounds always max at 5)."""
         gen_traits = GENERATION_TRAITS.get(self.effective_generation, (10, 1, 5))
         return gen_traits[2]
     
@@ -163,7 +186,9 @@ class Character:
     def freebie_points_total(self) -> int:
         """Get total freebie points including flaws (flaws add points)."""
         base = CREATION_RULES["freebie_points"]
-        flaw_bonus = min(sum(self.flaws.values()), CREATION_RULES["max_flaw_points"])
+        flaw_bonus = sum(self.flaws.values())
+        if not self.uncapped_merits_flaws:
+            flaw_bonus = min(flaw_bonus, CREATION_RULES["max_flaw_points"])
         return base + flaw_bonus
     
     @property
@@ -177,9 +202,14 @@ class Character:
         return self.freebie_points_total - self.freebie_points_spent - self.merit_costs
     
     def get_clan_disciplines(self) -> list:
-        """Get the Clan Disciplines for this character's clan."""
+        """Get the Clan/Bloodline Disciplines for this character."""
         if not self.clan or self.clan == "Caitiff":
             return []
+        # Check if it's a bloodline
+        if self.clan in BLOODLINES:
+            bloodline_data = BLOODLINES.get(self.clan, {})
+            return bloodline_data.get("disciplines", [])
+        # Otherwise it's a clan
         clan_data = CLANS.get(self.clan, {})
         return clan_data.get("disciplines", [])
     
@@ -202,7 +232,17 @@ class Character:
         return None
     
     def calculate_humanity(self) -> int:
-        """Calculate starting Humanity (Conscience + Self-Control)."""
+        """Calculate starting Humanity/Path rating based on the path's virtues.
+        
+        The path rating is always the sum of the two primary virtues:
+        - For Humanity: Conscience + Self-Control
+        - For Paths with Conviction: Conviction + (Self-Control or Instinct)
+        - For Paths with Instinct: (Conscience or Conviction) + Instinct
+        
+        The conscience field stores Conscience OR Conviction (depending on path)
+        The self_control field stores Self-Control OR Instinct (depending on path)
+        So we always use conscience + self_control, which gives the correct rating.
+        """
         return self.conscience + self.self_control
     
     def calculate_willpower(self) -> int:
@@ -240,8 +280,9 @@ class Character:
         for disc, rating in self.disciplines.items():
             result["disciplines"] += rating
         
-        # Count virtue dots (minus base 1 for Conscience and Self-Control)
-        result["virtues"] = (self.conscience - 1) + (self.self_control - 1) + self.courage
+        # Count virtue dots (all virtues start at 1, so subtract 1 from each)
+        # When using path virtues, we subtract from the starting pool instead
+        result["virtues"] = (self.conscience - 1) + (self.self_control - 1) + (self.courage - 1)
         
         return result
     
@@ -270,6 +311,32 @@ class Character:
             if priority:
                 ability_allowances[category] = priority_values_abilities.get(priority, 0)
         
+        # Dark Ages mode gives 4 discipline dots instead of 3
+        discipline_allowance = 4 if self.dark_ages_mode else rules["disciplines"]
+        
+        # When using path virtues, subtract 1 from the pool for each path virtue used
+        # Conviction replaces Conscience, Instinct replaces Self-Control
+        # If one path virtue: pool = 6, if both: pool = 5
+        path_virtue_count = 0
+        if self.uses_path_virtues:
+            # Check if using Conviction (stored in conscience field)
+            # Check if using Instinct (stored in self_control field)
+            # We need to check the path_name to determine which virtues are used
+            # For now, we'll use uses_path_virtues flag and check if both are used
+            # Actually, we need to check the path data to see which virtues it uses
+            # But we can infer: if uses_path_virtues is True, at least one is used
+            # Check the path data to see which virtues it uses
+            path_data = PATHS.get(self.path_name, {})
+            virtues = path_data.get("virtues", ["Conscience", "Self-Control"])
+            uses_conviction = "Conviction" in virtues
+            uses_instinct = "Instinct" in virtues
+            if uses_conviction:
+                path_virtue_count += 1
+            if uses_instinct:
+                path_virtue_count += 1
+        
+        virtue_allowance = rules["virtues"] - path_virtue_count
+        
         return {
             "attributes": {
                 cat: attr_allowances[cat] - spent["attributes"][cat]
@@ -280,8 +347,8 @@ class Character:
                 for cat in ABILITIES.keys()
             },
             "backgrounds": rules["backgrounds"] - spent["backgrounds"],
-            "disciplines": rules["disciplines"] - spent["disciplines"],
-            "virtues": rules["virtues"] - spent["virtues"]
+            "disciplines": discipline_allowance - spent["disciplines"],
+            "virtues": virtue_allowance - spent["virtues"]
         }
     
     def calculate_xp_cost_for_increase(self, trait_type: str, trait_name: str,
@@ -315,8 +382,113 @@ class Character:
         
         return 0
     
+    def snapshot_creation_values(self):
+        """Snapshot current trait values as creation values when leaving creation mode."""
+        self.creation_attributes = self.attributes.copy()
+        self.creation_abilities = self.abilities.copy()
+        self.creation_disciplines = self.disciplines.copy()
+        self.creation_backgrounds = self.backgrounds.copy()
+        self.creation_conscience = self.conscience
+        self.creation_self_control = self.self_control
+        self.creation_courage = self.courage
+    
+    def get_creation_value(self, trait_type: str, trait_name: str) -> int:
+        """Get the creation mode value for a trait."""
+        if trait_type == "attribute":
+            return self.creation_attributes.get(trait_name, 1)
+        elif trait_type == "ability":
+            return self.creation_abilities.get(trait_name, 0)
+        elif trait_type == "discipline":
+            return self.creation_disciplines.get(trait_name, 0)
+        elif trait_type == "background":
+            return self.creation_backgrounds.get(trait_name, 0)
+        elif trait_type == "virtue":
+            if trait_name == "Conscience":
+                return self.creation_conscience
+            elif trait_name == "Self-Control":
+                return self.creation_self_control
+            elif trait_name == "Courage":
+                return self.creation_courage
+        return 0
+    
+    def calculate_freebie_cost(self, trait_type: str, trait_name: str, 
+                                old_value: int, new_value: int) -> int:
+        """Calculate freebie point cost for changing a trait."""
+        if new_value <= old_value:
+            return 0  # No cost for decreasing or staying the same
+        
+        creation_value = self.get_creation_value(trait_type, trait_name)
+        old_above_creation = max(0, old_value - creation_value)
+        new_above_creation = max(0, new_value - creation_value)
+        dots_purchased = new_above_creation - old_above_creation
+        
+        if dots_purchased <= 0:
+            return 0
+        
+        costs = FREEBIE_COSTS
+        if trait_type == "attribute":
+            return dots_purchased * costs["attribute"]
+        elif trait_type == "ability":
+            return dots_purchased * costs["ability"]
+        elif trait_type == "discipline":
+            return dots_purchased * costs["discipline"]
+        elif trait_type == "background":
+            return dots_purchased * costs["background"]
+        elif trait_type == "virtue":
+            return dots_purchased * costs["virtue"]
+        
+        return 0
+    
+    def calculate_xp_cost_for_change(self, trait_type: str, trait_name: str,
+                                     old_value: int, new_value: int) -> int:
+        """Calculate total XP cost for changing a trait."""
+        if new_value <= old_value:
+            return 0  # No cost for decreasing or staying the same
+        
+        total_cost = 0
+        for rating in range(old_value, new_value):
+            total_cost += self.calculate_xp_cost_for_increase(trait_type, trait_name, rating)
+        
+        return total_cost
+    
+    def can_decrease_trait(self, trait_type: str, trait_name: str, current_value: int) -> bool:
+        """Check if a trait can be decreased (only if purchased with freebie points and still in freebie mode)."""
+        if self.creation_mode == "creation":
+            return True  # Can decrease in creation mode
+        
+        creation_value = self.get_creation_value(trait_type, trait_name)
+        
+        # Can't decrease below creation value
+        if current_value <= creation_value:
+            return False
+        
+        # Can only decrease if in freebie mode and was purchased with freebie points
+        if self.creation_mode == "freebie":
+            # Check if this trait has freebie purchases
+            key = f"{trait_type}:{trait_name}"
+            freebie_dots = self.freebie_purchases.get(key, 0)
+            dots_above_creation = current_value - creation_value
+            # Can decrease if there are freebie purchases and we're only removing freebie-purchased dots
+            return freebie_dots > 0 and dots_above_creation <= freebie_dots
+        
+        # In XP mode, cannot decrease (even freebie purchases are locked once you leave freebie mode)
+        return False
+    
+    def record_freebie_purchase(self, trait_type: str, trait_name: str, dots: int):
+        """Record that dots were purchased with freebie points."""
+        key = f"{trait_type}:{trait_name}"
+        self.freebie_purchases[key] = self.freebie_purchases.get(key, 0) + dots
+    
+    def remove_freebie_purchase(self, trait_type: str, trait_name: str, dots: int):
+        """Remove freebie purchase record when dots are removed."""
+        key = f"{trait_type}:{trait_name}"
+        current = self.freebie_purchases.get(key, 0)
+        self.freebie_purchases[key] = max(0, current - dots)
+        if self.freebie_purchases[key] == 0:
+            del self.freebie_purchases[key]
+    
     def set_clan(self, clan_name: str):
-        """Set the character's clan and update related traits."""
+        """Set the character's clan/bloodline and update related traits."""
         self.clan = clan_name
         
         if clan_name in CLANS:
@@ -329,6 +501,16 @@ class Character:
             
             # Set default sect
             self.sect = clan_data.get("sect", "")
+        elif clan_name in BLOODLINES:
+            bloodline_data = BLOODLINES[clan_name]
+            self.clan_weakness = bloodline_data.get("weakness", "")
+            
+            # Handle Appearance 0 bloodlines
+            if clan_name in ["Gargoyles", "Harbingers of Skulls", "Samedi"]:
+                self.attributes["Appearance"] = 0
+            
+            # Set default sect
+            self.sect = bloodline_data.get("sect", "")
     
     def to_dict(self) -> dict:
         """Convert character to dictionary for serialization."""
@@ -349,8 +531,7 @@ class Character:
             "abilities": self.abilities,
             "specialties": self.specialties,
             "disciplines": self.disciplines,
-            "thaumaturgy_paths": self.thaumaturgy_paths,
-            "necromancy_paths": self.necromancy_paths,
+            "blood_magic_paths": self.blood_magic_paths,
             "backgrounds": self.backgrounds,
             "conscience": self.conscience,
             "self_control": self.self_control,
@@ -367,6 +548,7 @@ class Character:
             "feeding_restriction": self.feeding_restriction,
             "derangements": self.derangements,
             "derangement": self.derangement,
+            "rituals": self.rituals,
             "merits": self.merits,
             "flaws": self.flaws,
             "experience_total": self.experience_total,
@@ -374,11 +556,23 @@ class Character:
             "experience_log": self.experience_log,
             "creation_mode": self.creation_mode,
             "freebie_points_spent": self.freebie_points_spent,
+            "creation_attributes": self.creation_attributes,
+            "creation_abilities": self.creation_abilities,
+            "creation_disciplines": self.creation_disciplines,
+            "creation_backgrounds": self.creation_backgrounds,
+            "creation_conscience": self.creation_conscience,
+            "creation_self_control": self.creation_self_control,
+            "creation_courage": self.creation_courage,
+            "freebie_purchases": self.freebie_purchases,
             "created_date": self.created_date,
             "modified_date": self.modified_date,
             "notes": self.notes,
             "description": self.description,
-            "haven": self.haven
+            "haven": self.haven,
+            "allow_physical_disciplines_to_all": self.allow_physical_disciplines_to_all,
+            "uncapped_merits_flaws": self.uncapped_merits_flaws,
+            "dark_ages_mode": self.dark_ages_mode,
+            "gm_dot_forcing_mode": self.gm_dot_forcing_mode
         }
     
     @classmethod
@@ -498,6 +692,13 @@ class Character:
             lines.append("## Derangements")
             for d in all_derangements:
                 lines.append(f"- {d}")
+            lines.append("")
+        
+        # Rituals
+        if self.rituals:
+            lines.append("## Rituals")
+            for r in self.rituals:
+                lines.append(f"- {r}")
             lines.append("")
         
         # Feeding Restriction
@@ -692,6 +893,13 @@ class Character:
             lines.append("-" * 26 + " DERANGEMENTS " + "-" * 27)
             for d in all_derangements:
                 lines.append(f"  {d}")
+            lines.append("")
+        
+        # Rituals
+        if self.rituals:
+            lines.append("-" * 26 + " RITUALS " + "-" * 30)
+            for r in self.rituals:
+                lines.append(f"  {r}")
             lines.append("")
         
         # Merits and Flaws
