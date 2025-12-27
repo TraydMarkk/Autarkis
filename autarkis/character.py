@@ -624,7 +624,10 @@ class Character:
                 rating = self.attributes.get(attr, 1)
                 max_dots = 5
                 dots = "●" * rating + "○" * (max_dots - rating)
-                lines.append(f"- **{attr}:** {dots}")
+                spec = ""
+                if attr in self.specialties:
+                    spec = f" ({', '.join(self.specialties[attr])})"
+                lines.append(f"- **{attr}:** {dots}{spec}")
             lines.append("")
         
         # Abilities

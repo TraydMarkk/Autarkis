@@ -127,12 +127,14 @@ class TraitRow(Gtk.Box):
     
     def __init__(self, name: str, max_dots: int = 5, current: int = 0,
                  min_dots: int = 0, on_change=None, editable: bool = True,
-                 show_specialty: bool = False, display_max: int = 10):
+                 show_specialty: bool = False, display_max: int = 10,
+                 on_specialty_change=None):
         super().__init__(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
         self.set_hexpand(True)
         
         self.name = name
         self.on_change = on_change
+        self.on_specialty_change = on_specialty_change
         
         # Label
         label = Gtk.Label(label=name)
@@ -147,6 +149,8 @@ class TraitRow(Gtk.Box):
             self.specialty_entry = Gtk.Entry()
             self.specialty_entry.set_placeholder_text("Specialty")
             self.specialty_entry.set_width_chars(12)
+            if on_specialty_change:
+                self.specialty_entry.connect("changed", self._on_specialty_changed)
             self.append(self.specialty_entry)
         
         # Dot rating
@@ -158,11 +162,27 @@ class TraitRow(Gtk.Box):
         if self.on_change:
             self.on_change(self.name, value)
     
+    def _on_specialty_changed(self, entry):
+        if self.on_specialty_change:
+            text = entry.get_text().strip()
+            self.on_specialty_change(self.name, text)
+    
     def set_value(self, value: int):
         self.dots.set_value(value)
     
     def get_value(self) -> int:
         return self.dots.get_value()
+    
+    def set_specialty(self, specialty: str):
+        """Set the specialty text."""
+        if self.specialty_entry:
+            self.specialty_entry.set_text(specialty)
+    
+    def get_specialty(self) -> str:
+        """Get the specialty text."""
+        if self.specialty_entry:
+            return self.specialty_entry.get_text().strip()
+        return ""
     
     def set_max_dots(self, max_dots: int):
         """Update the maximum dots allowed."""
@@ -445,7 +465,9 @@ class CharacterEditor(Gtk.Box):
             for row, attr in enumerate(attrs, 1):
                 min_val = 0 if attr == "Appearance" else 1
                 # display_max=9 to accommodate up to 4th gen vampires
-                trait_row = TraitRow(attr, 5, 1, min_val, self._on_attribute_changed, display_max=9)
+                trait_row = TraitRow(attr, 5, 1, min_val, self._on_attribute_changed, 
+                                    show_specialty=True, display_max=9,
+                                    on_specialty_change=self._on_attribute_specialty_changed)
                 self.trait_widgets[f"attr_{attr}"] = trait_row
                 attr_grid.attach(trait_row, col, row, 1, 1)
             
@@ -497,7 +519,8 @@ class CharacterEditor(Gtk.Box):
             for row, ability in enumerate(abilities, 1):
                 # display_max=9 to accommodate up to 4th gen vampires
                 trait_row = TraitRow(ability, 5, 0, 0, self._on_ability_changed,
-                                    show_specialty=True, display_max=9)
+                                    show_specialty=True, display_max=9,
+                                    on_specialty_change=self._on_ability_specialty_changed)
                 self.trait_widgets[f"ability_{ability}"] = trait_row
                 grid.attach(trait_row, col, row, 1, 1)
             
@@ -1499,6 +1522,36 @@ class CharacterEditor(Gtk.Box):
             del self.character.abilities[name]
         self.app.update_tracker()
     
+    def _on_attribute_specialty_changed(self, name, specialty_text):
+        """Handle attribute specialty text change."""
+        if self._updating or not self.character:
+            return
+        
+        # Parse specialties (comma-separated)
+        specialties = [s.strip() for s in specialty_text.split(",") if s.strip()]
+        
+        if specialties:
+            self.character.specialties[name] = specialties
+        elif name in self.character.specialties:
+            del self.character.specialties[name]
+        
+        self.app.update_tracker()
+    
+    def _on_ability_specialty_changed(self, name, specialty_text):
+        """Handle ability specialty text change."""
+        if self._updating or not self.character:
+            return
+        
+        # Parse specialties (comma-separated)
+        specialties = [s.strip() for s in specialty_text.split(",") if s.strip()]
+        
+        if specialties:
+            self.character.specialties[name] = specialties
+        elif name in self.character.specialties:
+            del self.character.specialties[name]
+        
+        self.app.update_tracker()
+    
     def _on_discipline_changed(self, name, value):
         if self._updating or not self.character:
             return
@@ -2162,12 +2215,24 @@ class CharacterEditor(Gtk.Box):
             widget = self.trait_widgets.get(f"attr_{attr}")
             if widget:
                 widget.set_value(value)
+                # Load specialties
+                if attr in character.specialties:
+                    specialty_text = ", ".join(character.specialties[attr])
+                    widget.set_specialty(specialty_text)
+                else:
+                    widget.set_specialty("")
         
         # Abilities
         for key, widget in self.trait_widgets.items():
             if key.startswith("ability_"):
                 ability = key[8:]
                 widget.set_value(character.abilities.get(ability, 0))
+                # Load specialties
+                if ability in character.specialties:
+                    specialty_text = ", ".join(character.specialties[ability])
+                    widget.set_specialty(specialty_text)
+                else:
+                    widget.set_specialty("")
         
         # Disciplines
         for key, widget in self.trait_widgets.items():
