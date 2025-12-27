@@ -2774,7 +2774,7 @@ class CharacterList(Gtk.Box):
             return
         
         for filename in sorted(os.listdir(save_dir)):
-            if filename.endswith(".md"):
+            if filename.endswith(".V20"):
                 filepath = os.path.join(save_dir, filename)
                 
                 try:
@@ -2782,7 +2782,7 @@ class CharacterList(Gtk.Box):
                     name = char.name
                     clan = char.clan or "Unknown"
                 except:
-                    name = filename[:-3]
+                    name = filename[:-4]
                     clan = "Unknown"
                 
                 row = Gtk.ListBoxRow()
@@ -3031,7 +3031,7 @@ class AutarkisApp(Adw.Application):
             safe_name = "".join(c for c in self.current_character.name if c.isalnum() or c in " -_").strip()
             if not safe_name:
                 safe_name = "New Character"
-            self.current_filepath = os.path.join(self.save_directory, f"{safe_name}.md")
+            self.current_filepath = os.path.join(self.save_directory, f"{safe_name}.V20")
         
         try:
             self.current_character.save_to_markdown(self.current_filepath)
